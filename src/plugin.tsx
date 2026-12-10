@@ -4,7 +4,7 @@
 // from Deck's fs_find, a walk of every fixed drive saved as an index and redone in the background
 // when it is an hour old; thumbnails are the system's own (thumbs.ts). The grid draws only the rows on
 // screen, so a disk with tens of thousands of pictures scrolls like a short one.
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Star, Play, RefreshCw, X, ChevronLeft, ChevronRight, Trash2, FolderOpen, ExternalLink, Copy,
   FolderInput, EyeOff, Pause, Search, ChevronDown, Folder, ClipboardCopy, Check, Image as ImageIcon,
@@ -38,6 +38,7 @@ import {
 } from "./store";
 import { copyImage } from "./clipimage";
 import { clearThumbs, useThumb } from "./thumbs";
+import { kept, useKept } from "./keep";
 
 const TILE = 160, GAP = 6, HEAD = 34, OVERSCAN = 600;
 
@@ -155,7 +156,7 @@ function Viewer({ list, index, setIndex, onClose }: { list: Item[]; index: numbe
   const [dragging, setDragging] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [big, setBig] = useState<string>("");
-  const [info, setInfo] = useState(false);
+  const [info, setInfo] = useKept("info", false);
   const { actions, dialog } = useActions();
   const kind = it ? kindOf(it.path) : null;
   const step = (d: number) => { if (list.length) setIndex((index + d + list.length) % list.length); };
@@ -388,13 +389,13 @@ function Gallery() {
   useStore();
   const s = getSettings();
   const { scanning, scannedAt, error } = scanState();
-  const [query, setQuery] = useState("");
-  const [open, setOpen] = useState<number | null>(null);
+  const [query, setQuery] = useKept("query", "");
+  const [open, setOpen] = useKept<number | null>("open", null);
   const [menu, setMenu] = useState<{ x: number; y: number; item: Item } | null>(null);
   /** The open album's folder, inside the Albums tab. */
-  const [album, setAlbum] = useState<string | null>(null);
+  const [album, setAlbum] = useKept<string | null>("album", null);
   /** Selected paths, and where the last click was (a Shift+click selects from there). */
-  const [sel, setSel] = useState<{ paths: Set<string>; anchor: string | null }>({ paths: new Set(), anchor: null });
+  const [sel, setSel] = useKept<{ paths: Set<string>; anchor: string | null }>("sel", { paths: new Set(), anchor: null });
   const clearSel = () => setSel({ paths: new Set(), anchor: null });
 
   // New screenshots and downloads appear without a rescan: the folders they land in are looked at
@@ -411,7 +412,7 @@ function Gallery() {
   const { actions, dialog } = useActions();
   const [bulkConfirm, setBulkConfirm] = useState<ConfirmState | null>(null);
   /** The tile the arrow keys move; Enter opens it, Space selects it. */
-  const [focus, setFocus] = useState<string | null>(null);
+  const [focus, setFocus] = useKept<string | null>("focus", null);
   const dups = dupState();
   const inDups = dups.checking || dups.groups !== null;
 
@@ -441,8 +442,11 @@ function Gallery() {
   }, [dups.groups, version]);
   const list = inDups ? dupGroups.flat() : shown;
   // When the check finishes, every copy but the oldest in each group is selected, ready for Delete.
+  // Once per result: a remount keeps whatever the selection has become since.
   useEffect(() => {
-    if (dups.groups) setSel({ paths: new Set(dups.groups.flatMap((g) => g.slice(1).map((it) => it.path))), anchor: null });
+    if (!dups.groups || kept.get("dupsSel") === dups.groups) return;
+    kept.set("dupsSel", dups.groups);
+    setSel({ paths: new Set(dups.groups.flatMap((g) => g.slice(1).map((it) => it.path))), anchor: null });
   }, [dups.groups]);
   // The selection is only what is still on screen: a file moved away or filtered out drops out.
   const order = useMemo(() => list.map((it) => it.path), [list]);
@@ -467,13 +471,15 @@ function Gallery() {
   // The Albums tab's cards, when no album is open.
   const folders = useMemo(() => (inAlbums && !album ? albums(list) : []), [inAlbums, album, list]);
   const indexOf = useMemo(() => new Map(list.map((it, i) => [it.path, i])), [list]);
-  // A new tab, album or search starts with nothing selected.
-  useEffect(() => { clearSel(); }, [s.filter, album, query]);
+  // A new tab, album or search starts with nothing selected; a remount (the tab shown again) does not.
+  const scope = `${s.filter}\n${album}\n${query}`;
+  useEffect(() => { if (kept.get("scope") !== scope) { kept.set("scope", scope); clearSel(); } }, [scope]);
 
   // The grid's size decides the columns; the scroll position decides which rows exist.
   const scroller = useRef<HTMLDivElement>(null);
-  const [box, setBox] = useState({ w: 0, h: 0 });
-  const [top, setTop] = useState(0);
+  // Both kept, so a remount lays the rows out as they were and can scroll straight back.
+  const [box, setBox] = useKept("box", { w: 0, h: 0 });
+  const [top, setTop] = useKept("top", 0);
   // Keyed on loading: the first render shows "Loading…" and has no grid to measure, so the
   // observer attaches once the grid exists. Without it every tile was 0 px wide.
   const ready = isLoaded();
@@ -483,6 +489,7 @@ function Gallery() {
     ro.observe(el);
     return () => ro.disconnect();
   }, [ready]);
+  useLayoutEffect(() => { if (scroller.current) scroller.current.scrollTop = top; }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
   const width = Math.max(0, box.w - 24);
   const cols = Math.max(1, Math.floor((width + GAP) / (TILE + GAP)));
   const tile = Math.floor((width - GAP * (cols - 1)) / cols);
@@ -681,9 +688,11 @@ function Gallery() {
  * folder, by name. Its tab is closed as any tab is, so the viewer has no close button of its own.
  */
 function FileView({ file }: { file: string }) {
-  const [list, setList] = useState<Item[]>([{ path: file, size: 0, mtime: 0 }]);
-  const [index, setIndex] = useState(0);
+  // Kept per file, so the photo arrowed to is still the one shown when the tab comes back.
+  const [list, setList] = useKept<Item[]>(`list:${file}`, [{ path: file, size: 0, mtime: 0 }]);
+  const [index, setIndex] = useKept(`at:${file}`, 0);
   useEffect(() => {
+    const at = (list[index]?.path ?? file).toLowerCase();
     const dir = file.slice(0, Math.max(file.lastIndexOf("\\"), file.lastIndexOf("/")));
     let live = true;
     fsList(dir, false).then((entries: { name: string; path: string; dir: boolean; size: number; mtimeMs: number }[]) => {
@@ -691,10 +700,11 @@ function FileView({ file }: { file: string }) {
       const items = entries.filter((e) => !e.dir && OPENS.includes(`.${ext(e.path)}`))
         .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
         .map((e) => ({ path: e.path, size: e.size, mtime: e.mtimeMs }));
-      const i = items.findIndex((x) => x.path.toLowerCase() === file.toLowerCase());
+      const i = items.findIndex((x) => x.path.toLowerCase() === at);
       if (i >= 0) { setList(items); setIndex(i); }
     }).catch((e: unknown) => console.warn("[gallery] the folder could not be listed", e));
     return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file]);
   return <div className="relative h-full w-full"><Viewer list={list} index={index} setIndex={setIndex} /></div>;
 }
@@ -705,7 +715,7 @@ export const opens = OPENS;
 
 export default Gallery;
 export function PaneView({ file }: { file?: string }) {
-  return file ? <FileView file={file} /> : <Gallery />;
+  return file ? <FileView key={file} file={file} /> : <Gallery />;
 }
 
 // The photo viewer's keys. Defaults only; a rebinding in Settings > Keybindings wins.
