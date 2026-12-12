@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1 (2026-12-12)
+
+- The gallery stays where it was when its tab is shown again.
+
 ## 1.3.0 (2026-11-01)
 
 - Runs on Linux: thumbnails, photo and video details, and the bin, from the system there. Needs Deck 1.15.0.
