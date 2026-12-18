@@ -769,3 +769,6 @@ export function dispose() {
   disposeStore();
   clearThumbs();
 }
+
+// Its tab on Deck's phone app: the photos and videos as a grid, and each one large (mobile/Mobile.tsx).
+export { Mobile } from "./mobile/Mobile";
